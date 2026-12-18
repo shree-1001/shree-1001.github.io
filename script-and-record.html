@@ -79,6 +79,8 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
       <button id="recBtn" aria-label="Record"></button>
     </div>
     <div id="meter"><i></i></div>
+    <label style="display:flex;align-items:center;justify-content:center;gap:8px;font-size:13px;color:var(--muted)"><input type="checkbox" id="clean" checked style="accent-color:var(--accent)"> Studio clean voice (noise removal, warmth &amp; clarity)</label>
+    <div class="row" style="gap:8px;font-size:13px;color:var(--muted)"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="trim" checked style="accent-color:var(--accent)"> Remove silences after recording</label><select id="trimLvl" style="font:inherit;font-size:13px;background:var(--chip);color:var(--text);border:0;border-radius:8px;padding:4px 6px"><option value="gentle">Gentle</option><option value="normal" selected>Normal</option><option value="tight">Tight</option></select></div>
     <div id="preview"><p>Preview of everything recorded so far. Press Resume to carry on from this exact point.</p><audio id="pAudio" controls></audio></div>
     <div id="msg"></div>
   </div>
@@ -154,17 +156,20 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
   function pickMime(){var c=['audio/webm;codecs=opus','audio/mp4','audio/webm'];for(var i=0;i<c.length;i++){if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}return''}
   function ui(){
     $('recBtn').classList.toggle('on',state!=='idle');
-    $('pauseBtn').disabled=state==='idle';
+    $('pauseBtn').disabled=state==='idle';$('clean').disabled=state!=='idle';
     $('pauseBtn').textContent=state==='paused'?'Resume':'Pause';
   }
   function showTime(){var t=elapsed+(state==='recording'?(Date.now()-startT)/1000:0);$('time').textContent=fmt(t)}
   async function start(){
     say('');
     if(!navigator.mediaDevices||!window.MediaRecorder){say('Recording isn’t supported in this browser.');return}
-    try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1,sampleRate:48000}})}
     catch(e){say('Microphone blocked. Allow mic access for this page, or open the link directly in your browser, then try again.');return}
     mime=pickMime();chunks=[];
-    mr=mime?new MediaRecorder(stream,{mimeType:mime}):new MediaRecorder(stream);
+    ac=null;an=null;var rec=stream;
+    try{rec=buildChain()}catch(e){rec=stream;ac=null;an=null}
+    var mo={audioBitsPerSecond:192000};if(mime)mo.mimeType=mime;
+    try{mr=new MediaRecorder(rec,mo)}catch(e){mr=mime?new MediaRecorder(rec,{mimeType:mime}):new MediaRecorder(rec)}
     mr.ondataavailable=function(e){
       if(e.data&&e.data.size)chunks.push(e.data);
       if(state==='paused')showPreview();
@@ -177,12 +182,86 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
   }
   function meter(){
     try{
-      ac=new (window.AudioContext||window.webkitAudioContext)();an=ac.createAnalyser();an.fftSize=256;
-      ac.createMediaStreamSource(stream).connect(an);
+      if(!ac||ac.state==='closed'){ac=new (window.AudioContext||window.webkitAudioContext)();an=ac.createAnalyser();an.fftSize=256;
+      ac.createMediaStreamSource(stream).connect(an)}
       var d=new Uint8Array(an.frequencyBinCount);
       (function loop(){an.getByteTimeDomainData(d);var m=0;for(var i=0;i<d.length;i++)m=Math.max(m,Math.abs(d[i]-128));
         document.querySelector('#meter i').style.width=Math.min(100,m*1.6)+'%';raf=requestAnimationFrame(loop)})();
     }catch(e){}
+  }
+  // ---- Silence removal + MP3 encode ----
+  async function encodeMp3(chans,rate){
+    if(!window.lamejs)throw new Error('The MP3 encoder didn’t load. Reload the page and try again.');
+    var ch=chans.length,total=chans[0].length,enc=new lamejs.Mp3Encoder(ch,rate,128),out=[],step=1152;
+    var toI=function(f){var o=new Int16Array(f.length);for(var k=0;k<f.length;k++){var v=Math.max(-1,Math.min(1,f[k]));o[k]=v<0?v*32768:v*32767}return o};
+    var L=toI(chans[0]),R=ch>1?toI(chans[1]):null;
+    for(var p=0;p<total;p+=step){
+      var b=ch>1?enc.encodeBuffer(L.subarray(p,p+step),R.subarray(p,p+step)):enc.encodeBuffer(L.subarray(p,p+step));
+      if(b.length)out.push(new Int8Array(b));
+      if((p/step)%400===0)await new Promise(function(r){setTimeout(r,0)});
+    }
+    var e=enc.flush();if(e.length)out.push(new Int8Array(e));
+    return new Blob(out,{type:'audio/mpeg'});
+  }
+  async function trimSilence(blob,lvl){
+    var AC=window.AudioContext||window.webkitAudioContext,ctx=new AC();
+    var buf;
+    try{buf=await ctx.decodeAudioData(await blob.arrayBuffer())}finally{try{ctx.close()}catch(e){}}
+    var rate=buf.sampleRate,n=buf.length,ch=Math.min(2,buf.numberOfChannels),data=[];
+    for(var c=0;c<ch;c++)data.push(buf.getChannelData(c));
+    var win=Math.round(rate*0.02),nw=Math.floor(n/win),rms=new Float32Array(nw);
+    for(var w=0;w<nw;w++){var s=0,o=w*win;for(var i=0;i<win;i++){var v=data[0][o+i];s+=v*v}rms[w]=Math.sqrt(s/win)}
+    var sorted=Array.prototype.slice.call(rms).sort(function(a,b){return a-b});
+    var floor=sorted[Math.floor(nw*0.1)]||0,peak=sorted[Math.floor(nw*0.95)]||0;
+    var thr=Math.max(floor*2.5,peak*0.08,0.004);
+    var sp=new Uint8Array(nw),hang=5;
+    for(var w=0;w<nw;w++)if(rms[w]>thr)for(var j=Math.max(0,w-hang);j<=Math.min(nw-1,w+hang);j++)sp[j]=1;
+    var P={gentle:[0.6,0.4],normal:[0.4,0.25],tight:[0.25,0.12]}[lvl]||[0.4,0.25];
+    var minW=Math.round(P[0]/0.02),halfKeep=Math.round(P[1]/0.02/2);
+    var keep=new Uint8Array(nw).fill(1),w=0;
+    while(w<nw){
+      if(sp[w]){w++;continue}
+      var a=w;while(w<nw&&!sp[w])w++;
+      if(w-a>minW){for(var j=a+halfKeep;j<w-halfKeep;j++)keep[j]=0}
+    }
+    var ranges=[],tot=0;w=0;
+    while(w<nw){
+      if(!keep[w]){w++;continue}
+      var a=w;while(w<nw&&keep[w])w++;
+      ranges.push([a*win,w*win]);tot+=(w-a)*win;
+    }
+    if(!tot||!sp.some(function(x){return x}))throw new Error('No speech detected, so nothing was changed.');
+    var chans=[],fade=Math.round(rate*0.004);
+    for(var c=0;c<ch;c++){
+      var o=new Float32Array(tot),pos=0;
+      ranges.forEach(function(r,ri){
+        var seg=data[c].subarray(r[0],r[1]);o.set(seg,pos);
+        for(var f=0;f<fade&&f<seg.length;f++){var g=f/fade;if(ri>0)o[pos+f]*=g;if(ri<ranges.length-1)o[pos+seg.length-1-f]*=g}
+        pos+=seg.length});
+      chans.push(o);
+    }
+    var out=await encodeMp3(chans,rate);
+    return {blob:out,dur:tot/rate,removed:(n-tot)/rate};
+  }
+  // Studio chain: rumble cut, de-mud, presence, air, compression, limiter
+  function buildChain(){
+    if(!$('clean').checked)return stream;
+    var AC=window.AudioContext||window.webkitAudioContext;
+    ac=new AC();ac.resume();
+    var src=ac.createMediaStreamSource(stream);
+    var hp=ac.createBiquadFilter();hp.type='highpass';hp.frequency.value=85;hp.Q.value=0.7;
+    var mud=ac.createBiquadFilter();mud.type='peaking';mud.frequency.value=280;mud.Q.value=1;mud.gain.value=-3.5;
+    var box=ac.createBiquadFilter();box.type='peaking';box.frequency.value=700;box.Q.value=1.2;box.gain.value=-1.5;
+    var pres=ac.createBiquadFilter();pres.type='peaking';pres.frequency.value=3200;pres.Q.value=0.9;pres.gain.value=3.5;
+    var air=ac.createBiquadFilter();air.type='highshelf';air.frequency.value=9000;air.gain.value=2.5;
+    var lp=ac.createBiquadFilter();lp.type='lowpass';lp.frequency.value=15000;
+    var comp=ac.createDynamicsCompressor();comp.threshold.value=-26;comp.knee.value=18;comp.ratio.value=3.5;comp.attack.value=0.005;comp.release.value=0.18;
+    var mk=ac.createGain();mk.gain.value=1.6;
+    var lim=ac.createDynamicsCompressor();lim.threshold.value=-3;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=0.002;lim.release.value=0.08;
+    var dest=ac.createMediaStreamDestination();
+    an=ac.createAnalyser();an.fftSize=256;
+    src.connect(hp);hp.connect(mud);mud.connect(box);box.connect(pres);pres.connect(air);air.connect(lp);lp.connect(comp);comp.connect(mk);mk.connect(lim);lim.connect(dest);lim.connect(an);
+    return dest.stream;
   }
   function showPreview(){
     var type=(mr&&mr.mimeType)||mime||'audio/webm';
@@ -206,8 +285,16 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
   function finish(){
     var type=(mr&&mr.mimeType)||mime||'audio/webm';
     count++;
-    addItem(new Blob(chunks,{type:type}),'Recording '+count,fmt(elapsed),extFor(type),'recording-'+count);
+    var n=count,raw=new Blob(chunks,{type:type}),dur=elapsed,ext=extFor(type);
     $('time').textContent='00:00';
+    if($('trim').checked){
+      say('Removing silences…');
+      trimSilence(raw,$('trimLvl').value).then(function(r){
+        say('');
+        addItem(raw,'Recording '+n+' (original)',fmt(dur),ext,'recording-'+n+'-original');
+        addItem(r.blob,'Recording '+n+' · silence removed (−'+fmt(r.removed)+')',fmt(r.dur),'mp3','recording-'+n+'-clean');
+      }).catch(function(e){say((e&&e.message)||'Couldn’t remove silences.');addItem(raw,'Recording '+n,fmt(dur),ext,'recording-'+n)});
+    }else addItem(raw,'Recording '+n,fmt(dur),ext,'recording-'+n);
     $('bottom').scrollTo({top:$('list').offsetTop-60,behavior:'smooth'});
   }
   $('recBtn').onclick=function(){state==='idle'?start():stop()};
