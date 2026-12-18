@@ -79,8 +79,7 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
       <button id="recBtn" aria-label="Record"></button>
     </div>
     <div id="meter"><i></i></div>
-    <label style="display:flex;align-items:center;justify-content:center;gap:8px;font-size:13px;color:var(--muted)"><input type="checkbox" id="clean" checked style="accent-color:var(--accent)"> Studio clean voice (noise removal, warmth &amp; clarity)</label>
-    <div class="row" style="gap:8px;font-size:13px;color:var(--muted)"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="trim" checked style="accent-color:var(--accent)"> Remove silences after recording</label><select id="trimLvl" style="font:inherit;font-size:13px;background:var(--chip);color:var(--text);border:0;border-radius:8px;padding:4px 6px"><option value="gentle">Gentle</option><option value="normal" selected>Normal</option><option value="tight">Tight</option></select></div>
+    <div class="empty" style="margin:0;text-align:center">Record first. When you stop, tap “✨ Enhance” on the recording to clean it up.</div>
     <div id="preview"><p>Preview of everything recorded so far. Press Resume to carry on from this exact point.</p><audio id="pAudio" controls></audio></div>
     <div id="msg"></div>
   </div>
@@ -156,14 +155,14 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
   function pickMime(){var c=['audio/webm;codecs=opus','audio/mp4','audio/webm'];for(var i=0;i<c.length;i++){if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}return''}
   function ui(){
     $('recBtn').classList.toggle('on',state!=='idle');
-    $('pauseBtn').disabled=state==='idle';$('clean').disabled=state!=='idle';
+    $('pauseBtn').disabled=state==='idle';
     $('pauseBtn').textContent=state==='paused'?'Resume':'Pause';
   }
   function showTime(){var t=elapsed+(state==='recording'?(Date.now()-startT)/1000:0);$('time').textContent=fmt(t)}
   async function start(){
     say('');
     if(!navigator.mediaDevices||!window.MediaRecorder){say('Recording isn’t supported in this browser.');return}
-    try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true,channelCount:1,sampleRate:48000}})}
+    try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:false,autoGainControl:true,channelCount:1,sampleRate:48000}})}
     catch(e){say('Microphone blocked. Allow mic access for this page, or open the link directly in your browser, then try again.');return}
     mime=pickMime();chunks=[];
     ac=null;an=null;var rec=stream;
@@ -188,6 +187,150 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
       (function loop(){an.getByteTimeDomainData(d);var m=0;for(var i=0;i<d.length;i++)m=Math.max(m,Math.abs(d[i]-128));
         document.querySelector('#meter i').style.width=Math.min(100,m*1.6)+'%';raf=requestAnimationFrame(loop)})();
     }catch(e){}
+  }
+  // ---- Premium-style processing v2 ----
+  function winRms(x,win){var nw=Math.floor(x.length/win),r=new Float32Array(nw);for(var w=0;w<nw;w++){var s=0,o=w*win;for(var i=0;i<win;i++){var v=x[o+i];s+=v*v}r[w]=Math.sqrt(s/win)}return r}
+  function pct(a,p){var s=Array.prototype.slice.call(a).sort(function(u,v){return u-v});return s[Math.min(s.length-1,Math.floor(s.length*p))]||0}
+  function gateResidual(x,rate,fl){
+    var win=Math.round(rate*0.01),r=winRms(x,win),nw=r.length,w,j;if(nw<10)return x;
+    var thr=Math.max(pct(r,0.1)*3,pct(r,0.95)*0.05),open=new Uint8Array(nw),hold=0;
+    for(w=0;w<nw;w++){if(r[w]>thr)hold=8;open[w]=hold>0?1:0;if(hold>0)hold--}
+    var g=new Float32Array(nw),c=1;
+    for(w=0;w<nw;w++){var o=0;for(j=w;j<=Math.min(nw-1,w+3);j++)if(open[j])o=1;var t=o?1:fl;c+=(t>c?0.6:0.08)*(t-c);g[w]=c}
+    var y=new Float32Array(x.length);
+    for(var i=0;i<x.length;i++){var p=i/win-0.5,w0=Math.max(0,Math.min(nw-1,Math.floor(p))),w1=Math.min(nw-1,w0+1),fr=Math.max(0,Math.min(1,p-w0));y[i]=x[i]*(g[w0]*(1-fr)+g[w1]*fr)}
+    return y;
+  }
+  async function denoise2(x,rate,lvl){
+    var S={light:[1.6,0.15,1],medium:[2.4,0.08,0.3],strong:[3.4,0.04,0.12]}[lvl]||[2.4,0.08,0.3];
+    var N=1024,H=256,n=x.length;if(n<N*8)return x;
+    var nf=Math.floor((n-N)/H)+1,fft=makeFFT(N),K=N/2+1,i,f,k,q;
+    var hann=new Float32Array(N);for(i=0;i<N;i++)hann[i]=0.5-0.5*Math.cos(2*Math.PI*i/N);
+    var en=new Float32Array(nf);
+    for(f=0;f<nf;f++){var s=0,o=f*H;for(i=0;i<N;i+=4)s+=x[o+i]*x[o+i];en[f]=s}
+    var idx=Array.prototype.map.call(en,function(_,j){return j}).sort(function(a,b){return en[a]-en[b]});
+    var nq=Math.min(400,Math.max(10,Math.floor(nf*0.1))),Pn=new Float32Array(K),re=new Float32Array(N),im=new Float32Array(N);
+    for(q=0;q<nq;q++){var o=idx[q]*H;for(i=0;i<N;i++){re[i]=x[o+i]*hann[i];im[i]=0}fft(re,im);for(k=0;k<K;k++)Pn[k]+=(re[k]*re[k]+im[k]*im[k])/nq}
+    var Ps=new Float32Array(K),sn=0;
+    for(k=0;k<K;k++){Ps[k]=((Pn[Math.max(0,k-1)]+2*Pn[k]+Pn[Math.min(K-1,k+1)])/4)*1.1+1e-12;sn+=Ps[k]}
+    var out=new Float32Array(n),prev=new Float32Array(K).fill(1),g=new Float32Array(K),pw=new Float32Array(K),fl2=S[1]*S[1];
+    for(f=0;f<nf;f++){
+      var o=f*H;for(i=0;i<N;i++){re[i]=x[o+i]*hann[i];im[i]=0}
+      fft(re,im);var fs=0;
+      for(k=0;k<K;k++){pw[k]=re[k]*re[k]+im[k]*im[k]+1e-12;fs+=pw[k]}
+      var t=Math.max(0,Math.min(1,(Math.log10(fs/sn+1e-9)-0.3)/0.7)),al=S[0]*(1-0.45*t);
+      for(k=0;k<K;k++)g[k]=Math.sqrt(Math.max(fl2,1-al*Ps[k]/pw[k]));
+      for(k=0;k<K;k++){var v=(g[Math.max(0,k-1)]+2*g[k]+g[Math.min(K-1,k+1)])/4;v=Math.max(v,prev[k]*0.88);prev[k]=v;pw[k]=v}
+      for(i=0;i<N;i++){var kk=i<K?i:N-i;re[i]*=pw[kk];im[i]*=pw[kk]}
+      fft(im,re);
+      for(i=0;i<N;i++)out[o+i]+=re[i]/N*hann[i]/1.5;
+      if(f%200===0)await new Promise(function(r){setTimeout(r,0)});
+    }
+    return S[2]<1?gateResidual(out,rate,S[2]):out;
+  }
+  async function voiceChain2(x,rate,cl){
+    var st={natural:0.5,clear:0.8,max:1.0}[cl]||0.8;
+    var N=2048,H=1024,n=x.length,i,k,f;
+    var C=[100,160,250,400,630,1000,1600,2500,4000,6300,10000],T=[-16,-9,-3,0,1,0,-2,-4,-8,-13,-19],g=C.map(function(){return 0});
+    if(n>N*6){
+      var fft=makeFFT(N),K=N/2+1,nf=Math.floor((n-N)/H)+1,hann=new Float32Array(N),en=new Float32Array(nf),re=new Float32Array(N),im=new Float32Array(N);
+      for(i=0;i<N;i++)hann[i]=0.5-0.5*Math.cos(2*Math.PI*i/N);
+      for(f=0;f<nf;f++){var s=0,o=f*H;for(i=0;i<N;i+=2)s+=x[o+i]*x[o+i];en[f]=s}
+      var thr=pct(en,0.6),acc=new Float64Array(K),cnt=0,stride=Math.max(1,Math.floor(nf/600));
+      for(f=0;f<nf;f+=stride){if(en[f]<thr)continue;var o=f*H;for(i=0;i<N;i++){re[i]=x[o+i]*hann[i];im[i]=0}fft(re,im);for(k=0;k<K;k++)acc[k]+=re[k]*re[k]+im[k]*im[k];cnt++}
+      if(cnt>0){
+        var db=C.map(function(fc){var lo=Math.max(1,Math.round(fc/1.41*N/rate)),hi=Math.min(K-1,Math.max(lo,Math.round(fc*1.41*N/rate))),s=0;for(var j=lo;j<=hi;j++)s+=acc[j];return 10*Math.log10(s/(hi-lo+1)/cnt+1e-12)});
+        var mr=0,tr=0;for(i=3;i<=6;i++){mr+=db[i];tr+=T[i]}mr/=4;tr/=4;
+        var raw=C.map(function(fc,j){if(fc*1.41>rate/2*0.95)return 0;var v=((T[j]-tr)-(db[j]-mr))*st;return Math.max(-9,Math.min(fc>=4000?4:6,v))});
+        for(i=0;i<C.length;i++)g[i]=(raw[Math.max(0,i-1)]+2*raw[i]+raw[Math.min(C.length-1,i+1)])/4;
+      }
+    }
+    var OC=window.OfflineAudioContext||window.webkitOfflineAudioContext,ctx=new OC(1,n,rate);
+    var b=ctx.createBuffer(1,n,rate);b.copyToChannel(x,0);
+    var src=ctx.createBufferSource();src.buffer=b;
+    function bq(t,fq,qq,gg){var nd=ctx.createBiquadFilter();nd.type=t;nd.frequency.value=fq;nd.Q.value=qq;nd.gain.value=gg;return nd}
+    var nodes=[bq('highpass',100,0.707,0),bq('highpass',100,0.707,0)];
+    C.forEach(function(fc,j){if(Math.abs(g[j])>0.3)nodes.push(bq('peaking',fc,1.4,g[j]))});
+    var comp=ctx.createDynamicsCompressor();comp.threshold.value=-28;comp.knee.value=20;comp.ratio.value=2.5;comp.attack.value=0.008;comp.release.value=0.2;nodes.push(comp);
+    var prev=src;nodes.forEach(function(nd){prev.connect(nd);prev=nd});prev.connect(ctx.destination);
+    src.start();
+    var y=new Float32Array((await ctx.startRendering()).getChannelData(0));
+    var r=winRms(y,Math.round(rate*0.02)),cut=pct(r,0.95)*0.3,s2=0,c2=0;
+    for(i=0;i<r.length;i++)if(r[i]>cut){s2+=r[i]*r[i];c2++}
+    var gain=c2?Math.max(0.3,Math.min(12,0.14/Math.sqrt(s2/c2))):1;
+    for(i=0;i<y.length;i++){var v=y[i]*gain,a=Math.abs(v);if(a>0.7)v=(v<0?-1:1)*(0.7+0.3*Math.tanh((a-0.7)/0.3));y[i]=v*0.95}
+    return y;
+  }
+  // ---- Enhance (after recording): noise reduction, voice chain, silence removal ----
+  function makeFFT(N){
+    var rev=new Uint32Array(N),lg=Math.log2(N),cs=new Float32Array(N/2),sn=new Float32Array(N/2),i,b;
+    for(i=0;i<N;i++){var r=0;for(b=0;b<lg;b++)if(i&(1<<b))r|=1<<(lg-1-b);rev[i]=r}
+    for(i=0;i<N/2;i++){cs[i]=Math.cos(2*Math.PI*i/N);sn[i]=-Math.sin(2*Math.PI*i/N)}
+    return function(re,im){
+      for(var i=0;i<N;i++){var j=rev[i];if(j>i){var t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+      for(var s=2;s<=N;s<<=1){var h=s>>1,st=N/s;
+        for(var i=0;i<N;i+=s)for(var k=0;k<h;k++){var wr=cs[k*st],wi=sn[k*st],a=i+k,c=a+h,tr=re[c]*wr-im[c]*wi,ti=re[c]*wi+im[c]*wr;re[c]=re[a]-tr;im[c]=im[a]-ti;re[a]+=tr;im[a]+=ti}}
+    };
+  }
+  async function denoise(x,rate){
+    var N=1024,H=256,n=x.length;if(n<N*8)return x;
+    var nf=Math.floor((n-N)/H)+1,fft=makeFFT(N),K=N/2+1,i,f,k;
+    var hann=new Float32Array(N);for(i=0;i<N;i++)hann[i]=0.5-0.5*Math.cos(2*Math.PI*i/N);
+    var en=new Float32Array(nf);
+    for(f=0;f<nf;f++){var s=0,o=f*H;for(i=0;i<N;i+=4)s+=x[o+i]*x[o+i];en[f]=s}
+    var idx=Array.prototype.map.call(en,function(_,j){return j}).sort(function(a,b){return en[a]-en[b]});
+    var nq=Math.min(300,Math.max(10,Math.floor(nf*0.1))),noise=new Float32Array(K),re=new Float32Array(N),im=new Float32Array(N);
+    for(var q=0;q<nq;q++){
+      var o=idx[q]*H;for(i=0;i<N;i++){re[i]=x[o+i]*hann[i];im[i]=0}
+      fft(re,im);for(k=0;k<K;k++)noise[k]+=Math.sqrt(re[k]*re[k]+im[k]*im[k])/nq;
+    }
+    var out=new Float32Array(n),prev=new Float32Array(K).fill(1);
+    for(f=0;f<nf;f++){
+      var o=f*H;for(i=0;i<N;i++){re[i]=x[o+i]*hann[i];im[i]=0}
+      fft(re,im);
+      var g=new Float32Array(K);
+      for(k=0;k<K;k++){
+        var m=Math.sqrt(re[k]*re[k]+im[k]*im[k])+1e-9,v=1-2*noise[k]/m;
+        v=Math.max(0.08,v);v=Math.max(v,prev[k]*0.85);prev[k]=v;g[k]=v;
+      }
+      for(i=0;i<N;i++){var kk=i<K?i:N-i;re[i]*=g[kk];im[i]*=g[kk]}
+      fft(im,re);
+      for(i=0;i<N;i++)out[o+i]+=re[i]/N*hann[i]/1.5;
+      if(f%200===0)await new Promise(function(r){setTimeout(r,0)});
+    }
+    return out;
+  }
+  async function voiceChain(x,rate){
+    var OC=window.OfflineAudioContext||window.webkitOfflineAudioContext,ctx=new OC(1,x.length,rate);
+    var b=ctx.createBuffer(1,x.length,rate);b.copyToChannel(x,0);
+    var src=ctx.createBufferSource();src.buffer=b;
+    function bq(t,f,q,g){var n=ctx.createBiquadFilter();n.type=t;n.frequency.value=f;n.Q.value=q;n.gain.value=g;return n}
+    var comp=ctx.createDynamicsCompressor();comp.threshold.value=-26;comp.knee.value=18;comp.ratio.value=3.5;comp.attack.value=0.005;comp.release.value=0.18;
+    var lim=ctx.createDynamicsCompressor();lim.threshold.value=-3;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=0.002;lim.release.value=0.08;
+    var nodes=[bq('highpass',85,0.7,0),bq('peaking',280,1,-3.5),bq('peaking',700,1.2,-1.5),bq('peaking',3200,0.9,3.5),bq('highshelf',9000,0.7,2.5),bq('lowpass',15000,0.7,0),comp,lim];
+    var prev=src;nodes.forEach(function(n){prev.connect(n);prev=n});prev.connect(ctx.destination);
+    src.start();
+    var r=await ctx.startRendering(),y=new Float32Array(r.getChannelData(0)),pk=0,i;
+    for(i=0;i<y.length;i++)pk=Math.max(pk,Math.abs(y[i]));
+    if(pk>0){var g=0.89/pk;for(i=0;i<y.length;i++)y[i]*=g}
+    return y;
+  }
+  function wav(x,rate){
+    var n=x.length,bf=new ArrayBuffer(44+n*2),v=new DataView(bf);
+    var s=function(o,t){for(var i=0;i<t.length;i++)v.setUint8(o+i,t.charCodeAt(i))};
+    s(0,'RIFF');v.setUint32(4,36+n*2,true);s(8,'WAVE');s(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,rate,true);v.setUint32(28,rate*2,true);v.setUint16(32,2,true);v.setUint16(34,16,true);s(36,'data');v.setUint32(40,n*2,true);
+    for(var i=0;i<n;i++){var f=Math.max(-1,Math.min(1,x[i]));v.setInt16(44+i*2,f<0?f*32768:f*32767,true)}
+    return new Blob([bf],{type:'audio/wav'});
+  }
+  async function enhance(blob,o){
+    var AC=window.AudioContext||window.webkitAudioContext,ctx=new AC(),buf;
+    try{buf=await ctx.decodeAudioData(await blob.arrayBuffer())}finally{try{ctx.close()}catch(e){}}
+    var rate=buf.sampleRate,n=buf.length,nc=buf.numberOfChannels,x=new Float32Array(n);
+    for(var c=0;c<nc;c++){var d=buf.getChannelData(c);for(var i=0;i<n;i++)x[i]+=d[i]/nc}
+    if(o.nr)x=await denoise2(x,rate,o.ns);
+    if(o.vo)x=await voiceChain2(x,rate,o.cl);
+    if(o.tr)return await trimSilence(wav(x,rate),o.lv);
+    return {blob:await encodeMp3([x],rate),dur:n/rate};
   }
   // ---- Silence removal + MP3 encode ----
   async function encodeMp3(chans,rate){
@@ -245,7 +388,7 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
   }
   // Studio chain: rumble cut, de-mud, presence, air, compression, limiter
   function buildChain(){
-    if(!$('clean').checked)return stream;
+    return stream;
     var AC=window.AudioContext||window.webkitAudioContext;
     ac=new AC();ac.resume();
     var src=ac.createMediaStreamSource(stream);
@@ -287,7 +430,7 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
     count++;
     var n=count,raw=new Blob(chunks,{type:type}),dur=elapsed,ext=extFor(type);
     $('time').textContent='00:00';
-    if($('trim').checked){
+    if(false){
       say('Removing silences…');
       trimSilence(raw,$('trimLvl').value).then(function(r){
         say('');
@@ -312,10 +455,20 @@ h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase
   function addItem(blob,name,dur,ext,file){
     $('none').style.display='none';
     var url=URL.createObjectURL(blob),el=document.createElement('div');el.className='item';
-    el.innerHTML='<div class="meta"><span class="t"></span><span class="acts"><button class="sm pri dl">Download</button><button class="sm mg">+ Merge</button><button class="sm rm">Delete</button></span></div><audio controls></audio>';
+    el.innerHTML='<div class="meta"><span class="t"></span><span class="acts"><button class="sm pri dl">Download</button><button class="sm en">✨ Enhance</button><button class="sm mg">+ Merge</button><button class="sm rm">Delete</button></span></div><audio controls></audio><div class="enh" style="display:none;margin-top:8px;font-size:14px"><label style="display:block;margin:6px 0"><input type="checkbox" class="nr" checked> Reduce background noise <select class="ns" style="font:inherit;font-size:13px;background:var(--chip);color:var(--text);border:0;border-radius:8px;padding:4px 6px"><option value="light">Light</option><option value="medium" selected>Medium</option><option value="strong">Strong</option></select></label><label style="display:block;margin:6px 0"><input type="checkbox" class="vo" checked> Clear voice (auto-fixes muddy mic) <select class="cl" style="font:inherit;font-size:13px;background:var(--chip);color:var(--text);border:0;border-radius:8px;padding:4px 6px"><option value="natural">Natural</option><option value="clear" selected>Clear</option><option value="max">Max clarity</option></select></label><label style="display:block;margin:6px 0"><input type="checkbox" class="tr"> Remove silences <select class="lv" style="font:inherit;font-size:13px;background:var(--chip);color:var(--text);border:0;border-radius:8px;padding:4px 6px"><option value="gentle">Gentle</option><option value="normal" selected>Normal</option><option value="tight">Tight</option></select></label><button class="sm pri go">Apply</button></div>';
     el.querySelector('.t').textContent=name+' · '+dur;
     el.querySelector('audio').src=url;
     el.querySelector('.dl').onclick=function(){saveFile(blob,file+'.'+ext)};
+    var pn=el.querySelector('.enh');
+    el.querySelector('.en').onclick=function(){pn.style.display=pn.style.display==='none'?'block':'none'};
+    el.querySelector('.go').onclick=async function(){
+      var o={nr:pn.querySelector('.nr').checked,vo:pn.querySelector('.vo').checked,tr:pn.querySelector('.tr').checked,lv:pn.querySelector('.lv').value,ns:pn.querySelector('.ns').value,cl:pn.querySelector('.cl').value};
+      if(!o.nr&&!o.vo&&!o.tr){say('Tick at least one option.');return}
+      var b=this;b.disabled=true;b.textContent='Working…';say('');
+      try{var r=await enhance(blob,o);addItem(r.blob,name+' (enhanced)',fmt(r.dur),'mp3',file+'-enhanced');pn.style.display='none'}
+      catch(e){say((e&&e.message)||'Couldn’t process this audio.')}
+      b.disabled=false;b.textContent='Apply';
+    };
     el.querySelector('.mg').onclick=function(){queue.push({name:name,blob:blob});renderQ();$('merge').scrollIntoView({behavior:'smooth'})};
     el.querySelector('.rm').onclick=function(){URL.revokeObjectURL(url);el.remove();if(!$('list').querySelector('.item'))$('none').style.display='block'};
     $('list').insertBefore(el,$('list').firstChild);
