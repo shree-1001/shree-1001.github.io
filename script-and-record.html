@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <title>Script &amp; Recorder</title>
-<meta name="claude:search" content="A split-screen tool for phones: your video script sits on top with adjustable text size and auto-scroll like a teleprompter, and a voice recorder sits below like a sound recorder app. Record, pause, play back and download audio while reading. Also called a teleprompter with voice recorder.">
+<meta name="claude:search" content="A split-screen tool for phones: your video script sits on top with adjustable text size and auto-scroll like a teleprompter, and a voice recorder sits below. Record, pause to preview, resume, download, and merge audio files from your device into one MP3. Also called a teleprompter with voice recorder and audio joiner.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js"></script>
 <style>
 :root{--bg:#f6f5f1;--pane:#fff;--text:#1c1b19;--muted:#6b6962;--line:#e2e0d8;--accent:#d9422b;--accent-t:#fff;--chip:#eceae3;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121211;--pane:#1c1c1a;--text:#f0eee8;--muted:#9a978e;--line:#2e2d2a;--chip:#2a2926}}
@@ -13,34 +14,45 @@
 html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overflow:hidden}
 .pane{background:var(--pane);display:flex;flex-direction:column;min-height:0}
-#top{flex:1 1 55%}
-#bottom{flex:1 1 45%}
-.bar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#top{flex:0 0 42%}
+#bottom{flex:1 1 0;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.bar{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line);flex-wrap:wrap;background:var(--pane)}
+#bottom .bar{position:sticky;top:0;z-index:2}
 .bar h2{font-size:13px;margin:0;color:var(--muted);font-weight:600;letter-spacing:.04em;text-transform:uppercase;margin-right:auto}
-button{font:inherit;border:0;border-radius:999px;padding:8px 14px;background:var(--chip);color:var(--text);cursor:pointer}
+button,.btn{font:inherit;border:0;border-radius:999px;padding:8px 14px;background:var(--chip);color:var(--text);cursor:pointer;display:inline-block}
 button:active{opacity:.7}
-button.primary{background:var(--accent);color:var(--accent-t)}
-button.sm{padding:6px 10px;font-size:13px}
+button:disabled{opacity:.4}
+button.sm,.btn.sm{padding:6px 11px;font-size:13px}
+button.pri{background:var(--accent);color:var(--accent-t)}
 label.rng{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted)}
 input[type=range]{width:84px;accent-color:var(--accent)}
 #scriptWrap{flex:1;min-height:0;position:relative}
 #script,#reader{position:absolute;inset:0;width:100%;height:100%;overflow-y:auto;padding:14px 16px;margin:0;border:0;background:transparent;color:var(--text);font:inherit;line-height:1.55;font-size:22px;resize:none;outline:none;white-space:pre-wrap;word-wrap:break-word}
 #reader{display:none}
-#split{height:14px;background:var(--bg);cursor:row-resize;touch-action:none;display:flex;align-items:center;justify-content:center;flex:none}
+#split{height:16px;background:var(--bg);cursor:row-resize;touch-action:none;display:flex;align-items:center;justify-content:center;flex:none}
 #split::after{content:"";width:44px;height:4px;border-radius:2px;background:var(--line)}
-#rec{padding:10px;display:flex;flex-direction:column;gap:10px;flex:none}
+#rec{padding:10px;display:flex;flex-direction:column;gap:10px}
 .row{display:flex;align-items:center;justify-content:center;gap:12px}
 #time{font-variant-numeric:tabular-nums;font-size:30px;font-weight:600;min-width:100px;text-align:center}
 #meter{height:8px;border-radius:4px;background:var(--chip);overflow:hidden}
 #meter i{display:block;height:100%;width:0;background:var(--accent);transition:width .08s}
-#recBtn{width:64px;height:64px;padding:0;font-size:0;border-radius:50%;background:var(--accent);position:relative}
+#recBtn{width:64px;height:64px;padding:0;border-radius:50%;background:var(--accent);position:relative}
 #recBtn::after{content:"";position:absolute;inset:0;margin:auto;width:24px;height:24px;border-radius:50%;background:#fff}
 #recBtn.on::after{border-radius:6px;width:22px;height:22px}
-#list{flex:1;min-height:0;overflow-y:auto;padding:0 10px 10px}
-.item{border:1px solid var(--line);border-radius:12px;padding:8px;margin-top:8px}
-.item .meta{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted);margin-bottom:6px;gap:8px}
-.item audio{width:100%;height:36px}
-#msg{font-size:13px;color:var(--accent);text-align:center;min-height:0}
+#preview{display:none;border:1px dashed var(--accent);border-radius:12px;padding:8px}
+#preview p{margin:0 0 6px;font-size:13px;color:var(--muted)}
+audio{width:100%;height:40px}
+#msg{font-size:13px;color:var(--accent);text-align:center}
+#msg:empty{display:none}
+h3{font-size:13px;margin:14px 10px 0;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+.item{border:1px solid var(--line);border-radius:12px;padding:8px;margin:8px 10px 0}
+.item .meta{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted);margin-bottom:6px;gap:8px;flex-wrap:wrap}
+.acts{display:flex;gap:6px;flex-wrap:wrap}
+#merge{padding:0 10px 24px}
+#queue{display:flex;flex-direction:column;gap:6px;margin:8px 0}
+.q{display:flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:10px;padding:6px 8px;font-size:14px}
+.q span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.empty{font-size:13px;color:var(--muted);margin:8px 10px}
 </style>
 </head>
 <body>
@@ -53,7 +65,7 @@ input[type=range]{width:84px;accent-color:var(--accent)}
     <label class="rng">Speed <input type="range" id="speed" min="1" max="10" value="3"></label>
   </div>
   <div id="scriptWrap">
-    <textarea id="script" placeholder="Paste or type your video script here…"></textarea>
+    <textarea id="script" placeholder="Paste or type your script here…"></textarea>
     <div id="reader"></div>
   </div>
 </section>
@@ -67,31 +79,40 @@ input[type=range]{width:84px;accent-color:var(--accent)}
       <button id="recBtn" aria-label="Record"></button>
     </div>
     <div id="meter"><i></i></div>
+    <div id="preview"><p>Preview of everything recorded so far. Press Resume to carry on from this exact point.</p><audio id="pAudio" controls></audio></div>
     <div id="msg"></div>
   </div>
-  <div id="list"></div>
+  <h3>Recordings</h3>
+  <div id="list"><div class="empty" id="none">Nothing yet. Finished recordings appear here with play and download.</div></div>
+  <h3>Merge audio</h3>
+  <div id="merge">
+    <div class="acts">
+      <label class="btn sm">Add files from device<input id="files" type="file" accept="audio/*,video/mp4" multiple hidden></label>
+      <button class="sm pri" id="mergeBtn" disabled>Merge into one</button>
+    </div>
+    <div id="queue"></div>
+    <div class="empty" style="margin:0" id="qhint">Add two or more files (or tap “+ Merge” on a recording). They are joined top to bottom and saved as MP3.</div>
+  </div>
 </section>
 
 <script>
 (function(){
   var $=function(i){return document.getElementById(i)};
   var script=$('script'),reader=$('reader'),msg=$('msg');
-  // ---- Script persistence (per-viewer convenience) ----
-  try{var s=localStorage.getItem('sr:script');if(s)script.value=s;var fs=localStorage.getItem('sr:size');if(fs){$('size').value=fs;setSize(fs)}}catch(e){}
+  function say(t){msg.textContent=t||''}
+
+  // ---- Script ----
+  try{var s=localStorage.getItem('sr:script');if(s)script.value=s;var fs=localStorage.getItem('sr:size');if(fs)$('size').value=fs}catch(e){}
   script.addEventListener('input',function(){try{localStorage.setItem('sr:script',script.value)}catch(e){}});
   function setSize(v){script.style.fontSize=v+'px';reader.style.fontSize=v+'px'}
   $('size').addEventListener('input',function(e){setSize(e.target.value);try{localStorage.setItem('sr:size',e.target.value)}catch(x){}});
   setSize($('size').value);
-
-  // ---- Edit / read mode ----
   var reading=false;
   $('modeBtn').onclick=function(){
     reading=!reading;
     if(reading){reader.textContent=script.value||'Nothing here yet. Switch to Edit mode and add your script.';reader.style.display='block';script.style.display='none';$('modeBtn').textContent='Edit script'}
     else{reader.style.display='none';script.style.display='block';$('modeBtn').textContent='Read mode';stopScroll()}
   };
-
-  // ---- Auto scroll ----
   var timer=null;
   function stopScroll(){if(timer){cancelAnimationFrame(timer);timer=null}$('scrollBtn').textContent='▶ Scroll'}
   $('scrollBtn').onclick=function(){
@@ -99,29 +120,38 @@ input[type=range]{width:84px;accent-color:var(--accent)}
     if(!reading)$('modeBtn').click();
     $('scrollBtn').textContent='❚❚ Scroll';
     var acc=0,last=performance.now();
-    (function step(t){
-      var dt=t-last;last=t;acc+=dt*($('speed').value*7)/1000;
-      if(acc>=1){var px=Math.floor(acc);reader.scrollTop+=px;acc-=px}
-      timer=requestAnimationFrame(step);
-    })(last);
+    (function step(t){var dt=t-last;last=t;acc+=dt*($('speed').value*7)/1000;
+      if(acc>=1){var px=Math.floor(acc);reader.scrollTop+=px;acc-=px}timer=requestAnimationFrame(step)})(last);
   };
   reader.addEventListener('touchstart',function(){if(timer)stopScroll()},{passive:true});
 
-  // ---- Resizable split ----
-  var split=$('split'),top=$('top'),bottom=$('bottom'),drag=false;
+  // ---- Split ----
+  var split=$('split'),top=$('top'),drag=false;
   split.addEventListener('pointerdown',function(e){drag=true;split.setPointerCapture(e.pointerId)});
   split.addEventListener('pointerup',function(){drag=false});
   split.addEventListener('pointermove',function(e){
     if(!drag)return;
     var total=document.body.clientHeight-split.offsetHeight,y=e.clientY-document.body.getBoundingClientRect().top;
-    var p=Math.min(Math.max(y/total,.2),.8);
-    top.style.flex='0 0 '+(p*100)+'%';bottom.style.flex='1 1 0';
+    top.style.flex='0 0 '+(Math.min(Math.max(y/total,.15),.8)*100)+'%';
   });
+
+  // ---- Save / download ----
+  async function saveFile(blob,filename){
+    var d=null;
+    try{if(window.claude&&claude.use)d=await claude.use('downloads')}catch(e){}
+    if(d){
+      try{await d.save({filename:filename,data:blob});say('')}
+      catch(e){if(e&&e.code==='declined')return;say(e&&e.code==='host_unavailable'?'This app can’t save files. Open the page in a browser to download.':'Couldn’t save the file ('+((e&&e.code)||'error')+').')}
+      return;
+    }
+    var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=filename;document.body.appendChild(a);a.click();a.remove();
+  }
+  function fmt(s){s=Math.floor(s);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
+  function extFor(type){return type.indexOf('mpeg')>-1?'mp3':type.indexOf('mp4')>-1?'m4a':'webm'}
 
   // ---- Recorder ----
   var stream,mr,chunks=[],startT=0,elapsed=0,tick=null,ac,an,raf,state='idle',count=0,wake=null,mime='';
-  function fmt(s){s=Math.floor(s);return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}
-  function pickMime(){var c=['audio/webm;codecs=opus','audio/mp4','audio/webm','audio/ogg'];for(var i=0;i<c.length;i++){if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}return''}
+  function pickMime(){var c=['audio/webm;codecs=opus','audio/mp4','audio/webm'];for(var i=0;i<c.length;i++){if(window.MediaRecorder&&MediaRecorder.isTypeSupported&&MediaRecorder.isTypeSupported(c[i]))return c[i]}return''}
   function ui(){
     $('recBtn').classList.toggle('on',state!=='idle');
     $('pauseBtn').disabled=state==='idle';
@@ -129,13 +159,16 @@ input[type=range]{width:84px;accent-color:var(--accent)}
   }
   function showTime(){var t=elapsed+(state==='recording'?(Date.now()-startT)/1000:0);$('time').textContent=fmt(t)}
   async function start(){
-    msg.textContent='';
-    if(!navigator.mediaDevices||!window.MediaRecorder){msg.textContent='Recording isn’t supported in this browser.';return}
+    say('');
+    if(!navigator.mediaDevices||!window.MediaRecorder){say('Recording isn’t supported in this browser.');return}
     try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}})}
-    catch(e){msg.textContent='Microphone blocked. Allow mic access for this page (or open the link in your browser directly) and try again.';return}
+    catch(e){say('Microphone blocked. Allow mic access for this page, or open the link directly in your browser, then try again.');return}
     mime=pickMime();chunks=[];
     mr=mime?new MediaRecorder(stream,{mimeType:mime}):new MediaRecorder(stream);
-    mr.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
+    mr.ondataavailable=function(e){
+      if(e.data&&e.data.size)chunks.push(e.data);
+      if(state==='paused')showPreview();
+    };
     mr.onstop=finish;
     mr.start(1000);
     elapsed=0;startT=Date.now();state='recording';
@@ -147,14 +180,22 @@ input[type=range]{width:84px;accent-color:var(--accent)}
       ac=new (window.AudioContext||window.webkitAudioContext)();an=ac.createAnalyser();an.fftSize=256;
       ac.createMediaStreamSource(stream).connect(an);
       var d=new Uint8Array(an.frequencyBinCount);
-      (function loop(){an.getByteTimeDomainData(d);var m=0;for(var i=0;i<d.length;i++){m=Math.max(m,Math.abs(d[i]-128))}
+      (function loop(){an.getByteTimeDomainData(d);var m=0;for(var i=0;i<d.length;i++)m=Math.max(m,Math.abs(d[i]-128));
         document.querySelector('#meter i').style.width=Math.min(100,m*1.6)+'%';raf=requestAnimationFrame(loop)})();
     }catch(e){}
   }
+  function showPreview(){
+    var type=(mr&&mr.mimeType)||mime||'audio/webm';
+    var a=$('pAudio'),old=a.src;
+    a.src=URL.createObjectURL(new Blob(chunks,{type:type}));
+    if(old&&old.indexOf('blob:')===0)URL.revokeObjectURL(old);
+    $('preview').style.display='block';
+  }
+  function hidePreview(){var a=$('pAudio');a.pause();$('preview').style.display='none'}
   function stop(){
     if(!mr)return;
     if(state==='recording')elapsed+=(Date.now()-startT)/1000;
-    state='idle';clearInterval(tick);
+    state='idle';clearInterval(tick);hidePreview();
     try{mr.stop()}catch(e){}
     stream.getTracks().forEach(function(t){t.stop()});
     cancelAnimationFrame(raf);try{ac.close()}catch(e){}
@@ -164,25 +205,95 @@ input[type=range]{width:84px;accent-color:var(--accent)}
   }
   function finish(){
     var type=(mr&&mr.mimeType)||mime||'audio/webm';
-    var blob=new Blob(chunks,{type:type}),url=URL.createObjectURL(blob);
-    count++;var ext=type.indexOf('mp4')>-1?'m4a':type.indexOf('ogg')>-1?'ogg':'webm';
-    var name='Recording '+count,dur=fmt(elapsed);
-    var el=document.createElement('div');el.className='item';
-    el.innerHTML='<div class="meta"><span></span><span><a class="dl" style="color:var(--accent);margin-right:10px">Download</a><a class="rm" style="color:var(--muted)">Delete</a></span></div><audio controls></audio>';
-    el.querySelector('span').textContent=name+' · '+dur;
-    el.querySelector('audio').src=url;
-    var a=el.querySelector('.dl');a.href=url;a.download='recording-'+count+'.'+ext;
-    el.querySelector('.rm').onclick=function(){URL.revokeObjectURL(url);el.remove()};
-    $('list').prepend(el);
+    count++;
+    addItem(new Blob(chunks,{type:type}),'Recording '+count,fmt(elapsed),extFor(type),'recording-'+count);
     $('time').textContent='00:00';
+    $('bottom').scrollTo({top:$('list').offsetTop-60,behavior:'smooth'});
   }
   $('recBtn').onclick=function(){state==='idle'?start():stop()};
   $('pauseBtn').onclick=function(){
-    if(state==='recording'){mr.pause();elapsed+=(Date.now()-startT)/1000;state='paused'}
-    else if(state==='paused'){mr.resume();startT=Date.now();state='recording'}
+    if(state==='recording'){
+      mr.pause();elapsed+=(Date.now()-startT)/1000;state='paused';
+      try{mr.requestData()}catch(e){showPreview()}
+    }else if(state==='paused'){
+      hidePreview();mr.resume();startT=Date.now();state='recording';
+    }
     ui();showTime();
   };
-  ui();
+
+  // ---- Recordings list ----
+  function addItem(blob,name,dur,ext,file){
+    $('none').style.display='none';
+    var url=URL.createObjectURL(blob),el=document.createElement('div');el.className='item';
+    el.innerHTML='<div class="meta"><span class="t"></span><span class="acts"><button class="sm pri dl">Download</button><button class="sm mg">+ Merge</button><button class="sm rm">Delete</button></span></div><audio controls></audio>';
+    el.querySelector('.t').textContent=name+' · '+dur;
+    el.querySelector('audio').src=url;
+    el.querySelector('.dl').onclick=function(){saveFile(blob,file+'.'+ext)};
+    el.querySelector('.mg').onclick=function(){queue.push({name:name,blob:blob});renderQ();$('merge').scrollIntoView({behavior:'smooth'})};
+    el.querySelector('.rm').onclick=function(){URL.revokeObjectURL(url);el.remove();if(!$('list').querySelector('.item'))$('none').style.display='block'};
+    $('list').insertBefore(el,$('list').firstChild);
+  }
+
+  // ---- Merge ----
+  var queue=[];
+  function renderQ(){
+    var q=$('queue');q.innerHTML='';
+    queue.forEach(function(it,i){
+      var r=document.createElement('div');r.className='q';
+      var n=document.createElement('span');n.textContent=(i+1)+'. '+it.name;r.appendChild(n);
+      [['↑',-1],['↓',1],['✕',0]].forEach(function(b){
+        var x=document.createElement('button');x.className='sm';x.textContent=b[0];
+        x.onclick=function(){
+          if(b[1]===0)queue.splice(i,1);
+          else{var j=i+b[1];if(j<0||j>=queue.length)return;var t=queue[i];queue[i]=queue[j];queue[j]=t}
+          renderQ()};
+        r.appendChild(x)});
+      q.appendChild(r)});
+    $('mergeBtn').disabled=queue.length<2;
+    $('qhint').style.display=queue.length?'none':'block';
+  }
+  $('files').onchange=function(e){
+    Array.prototype.forEach.call(e.target.files,function(f){queue.push({name:f.name,blob:f})});
+    e.target.value='';renderQ();
+  };
+  $('mergeBtn').onclick=async function(){
+    var btn=$('mergeBtn');btn.disabled=true;btn.textContent='Merging…';say('');
+    try{
+      var ctx=new (window.AudioContext||window.webkitAudioContext)(),bufs=[];
+      for(var i=0;i<queue.length;i++){
+        var ab=await queue[i].blob.arrayBuffer();
+        try{bufs.push(await ctx.decodeAudioData(ab))}
+        catch(err){throw new Error('Couldn’t read “'+queue[i].name+'”. Try a different file.')}
+      }
+      var rate=ctx.sampleRate,total=0,ch=1;
+      bufs.forEach(function(b){total+=b.length;if(b.numberOfChannels>1)ch=2});
+      var chans=[];for(var c=0;c<ch;c++)chans.push(new Float32Array(total));
+      var off=0;
+      bufs.forEach(function(b){
+        for(var c=0;c<ch;c++)chans[c].set(b.getChannelData(Math.min(c,b.numberOfChannels-1)),off);
+        off+=b.length});
+      try{ctx.close()}catch(e){}
+      var type='audio/mpeg',blob;
+      if(window.lamejs){
+        var enc=new lamejs.Mp3Encoder(ch,rate,128),out=[],step=1152;
+        var toI=function(f){var o=new Int16Array(f.length);for(var k=0;k<f.length;k++){var v=Math.max(-1,Math.min(1,f[k]));o[k]=v<0?v*32768:v*32767}return o};
+        var L=toI(chans[0]),R=ch>1?toI(chans[1]):null;
+        for(var p=0;p<total;p+=step){
+          var buf=ch>1?enc.encodeBuffer(L.subarray(p,p+step),R.subarray(p,p+step)):enc.encodeBuffer(L.subarray(p,p+step));
+          if(buf.length)out.push(new Int8Array(buf));
+          if((p/step)%400===0)await new Promise(function(r){setTimeout(r,0)});
+        }
+        var end=enc.flush();if(end.length)out.push(new Int8Array(end));
+        blob=new Blob(out,{type:type});
+      }else{throw new Error('The MP3 encoder didn’t load. Check your connection and reload the page.')}
+      count++;
+      addItem(blob,'Merged '+count,fmt(total/rate),'mp3','merged-'+count);
+      queue=[];renderQ();
+      $('bottom').scrollTo({top:$('list').offsetTop-60,behavior:'smooth'});
+    }catch(err){say(err.message||'Merge failed.')}
+    btn.textContent='Merge into one';btn.disabled=queue.length<2;
+  };
+  renderQ();ui();
 })();
 </script>
 </body>
